@@ -11,7 +11,7 @@ import { deriveKey } from './storage/crypto.js';
 import { SecretCache } from './core/cache.js';
 import { AuthManager } from './core/auth.js';
 import { AuditLogger } from './core/audit.js';
-import { SecretsService, formatEnvEntry } from './core/secrets-service.js';
+import { SecretsService, formatEnv } from './core/secrets-service.js';
 import { getRemoteConfigFromEnv, RemoteClient } from './cli-remote.js';
 import { setUiPassword } from './ui/credentials.js';
 
@@ -684,12 +684,14 @@ program
       if (!opts.consumer) {
         const allSecrets = listAllSecrets(config.dbPath, opts.tag);
         const filtered = names ? allSecrets.filter(s => names.includes(s.name)) : allSecrets;
+        const entries: Array<{ name: string; value: string }> = [];
         for (const s of filtered) {
           const result = service.getSecret(s.name, 'cli', 'admin', 'local');
           if (!('error' in result)) {
-            console.log(formatEnvEntry(s.name, result.value));
+            entries.push({ name: s.name, value: result.value });
           }
         }
+        if (entries.length > 0) console.log(formatEnv(entries).replace(/\n$/, ''));
       } else {
         const output = service.getEnv(consumerName, consumerRole, { tag: opts.tag, names });
         if (output) console.log(output.replace(/\n$/, ''));

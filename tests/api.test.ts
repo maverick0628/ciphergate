@@ -482,7 +482,7 @@ describe('REST API', () => {
     const res = await ctx.app.inject({
       method: 'GET', url: '/v1/env', headers: { authorization: `Bearer ${ctx.readerKey}` },
     });
-    expect(res.body).toBe(`ENV_A_PEM='L1\nEVIL=1\nit'\\''s'\nENV_B_PLAIN=a b$c"d\n`);
+    expect(res.body).toBe(`ENV_A_PEM="L1\nEVIL=1\nit's"\nENV_B_PLAIN=a b$c"d\n`);
     expect(ctx.storage.getAuditLog({}).some(e => e.ip_address === 'internal')).toBe(false);
   });
 

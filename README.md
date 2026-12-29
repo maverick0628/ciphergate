@@ -158,9 +158,19 @@ Secret names must match `/^[A-Z][A-Z0-9_]{0,127}$/`.
 A file or a pipe is stored in full, less one final line ending. A multi-line paste
 at the prompt is refused, and so is input that is not UTF-8 text.
 
-`gateway env` and `GET /v1/env` emit values exactly as stored, except that a value
-containing a line break is single-quoted, with `'` written as `'\''`. Unquoted, its
-later lines would read as extra assignments.
+`gateway env` and `GET /v1/env` emit a single-line value exactly as stored, unquoted. A
+value containing a line break is quoted, because its later lines would otherwise read as
+extra assignments: in single quotes, or in double quotes with `\`, `"`, `$` and `` ` ``
+escaped if it contains a `'`. A comment line may be added next to a value whose quotes or
+final backslash could confuse a parser.
+
+| Reader | Multi-line values |
+|---|---|
+| npm `dotenv` 16 to 18 | Read as one value. The double-quoted form keeps its backslashes, and carriage returns become newlines |
+| `sh`, `bash`, `zsh` | Exact. Single-line values are not quoted for a shell, so do not `source` output holding one with spaces or shell characters |
+| Line-based readers such as `docker run --env-file` | **Not supported.** They take each line as its own entry, so leave multi-line secrets out with `--names` or `--tag` |
+
+For an exact value every time, use `GET /v1/secret/:name` or [`mcp-wrap`](docs/mcp-wrap.md).
 
 Wire it into an MCP client by pointing at `dist/mcp-server.js`, or run the HTTP
 transport with `MCP_TRANSPORT=http`. See [docs/mcp-http-transport.md](docs/mcp-http-transport.md).

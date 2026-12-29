@@ -26,14 +26,47 @@ function computeRotationStatus(updatedAt: string, rotationDays: number | null): 
 
 type ServiceError = { error: string; status: number; message: string };
 
+/** Everything a dotenv parser treats as the end of a line, U+2028 and U+2029 included. */
+const LINE_BREAK = /[\r\n\u2028\u2029]/;
+
 /**
- * One `NAME=value` entry. A value with a line break is single-quoted, because
- * unquoted its later lines read as separate assignments. Every other value is
- * emitted exactly as stored, since existing consumers parse that form.
+ * A comment line that ends any quote still open. A dotenv parser that is looking
+ * for a closing quote finds one here with text after it, so it rejects it and
+ * goes back to the right one.
  */
-export function formatEnvEntry(name: string, value: string): string {
-  if (!/[\r\n]/.test(value)) return `${name}=${value}`;
-  return `${name}='${value.replace(/'/g, `'\\''`)}'`;
+const QUOTE_GUARD = '#\'-"-`-';
+
+/** Exact in a POSIX shell. Double quotes only where single quotes cannot hold the value. */
+function quoteEnvValue(value: string): string {
+  if (!value.includes("'")) return `'${value}'`;
+  return `"${value.replace(/[\\"$`]/g, '\\$&')}"`;
+}
+
+/**
+ * `NAME=value` entries, one after another. A value with a line break is quoted,
+ * because unquoted its later lines read as separate assignments. Every other
+ * value is emitted exactly as stored, since existing consumers parse that form.
+ *
+ * Two values can make a dotenv parser run past the end of an entry and read the
+ * lines of a multi-line value as assignments: a multi-line value ending in a
+ * backslash, which looks like an escaped closing quote, and a single-line value
+ * that starts with a quote. QUOTE_GUARD goes in only next to those.
+ */
+export function formatEnv(entries: Array<{ name: string; value: string }>): string {
+  const lines: string[] = [];
+  let quoteMayBeOpen = false;
+  for (const { name, value } of entries) {
+    if (!LINE_BREAK.test(value)) {
+      lines.push(`${name}=${value}`);
+      if (/^\s*['"`]/.test(value)) quoteMayBeOpen = true;
+      continue;
+    }
+    if (quoteMayBeOpen) lines.push(QUOTE_GUARD);
+    lines.push(`${name}=${quoteEnvValue(value)}`);
+    if (value.endsWith('\\')) lines.push(QUOTE_GUARD);
+    quoteMayBeOpen = false;
+  }
+  return lines.map((line) => `${line}\n`).join('');
 }
 
 export class SecretsService {
@@ -242,15 +275,15 @@ export class SecretsService {
     // Filter by names if provided
     const filtered = opts.names ? secrets.filter(s => opts.names!.includes(s.name)) : secrets;
 
-    const lines: string[] = [];
+    const entries: Array<{ name: string; value: string }> = [];
     for (const secret of filtered) {
       const result = this.getSecret(secret.name, consumerName, consumerRole, ip);
       if (!('error' in result)) {
-        lines.push(formatEnvEntry(secret.name, result.value));
+        entries.push({ name: secret.name, value: result.value });
       }
     }
 
-    return lines.join('\n') + (lines.length > 0 ? '\n' : '');
+    return formatEnv(entries);
   }
 
   rotationReport(): { due: RotationReportEntry[]; overdue: RotationReportEntry[]; ok: RotationReportEntry[] } {
