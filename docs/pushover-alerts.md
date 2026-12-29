@@ -181,10 +181,10 @@ Trigger test events:
 curl -H "X-API-Key: bogus" http://localhost:8400/api/secrets/ANY
 
 # Should trigger a create alert (if enabled)
-gateway secret set TEST_ALERT "hello"
+gateway secret set TEST_ALERT --value "hello"
 
 # Should trigger an update alert
-gateway secret set TEST_ALERT "world"
+gateway secret set TEST_ALERT --value "world"
 
 # Should trigger a delete alert
 gateway secret delete TEST_ALERT

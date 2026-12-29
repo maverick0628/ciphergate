@@ -145,6 +145,7 @@ docker compose up -d
 
 ```bash
 gateway secret set STRIPE_API_KEY --value 'sk-...' --consumers billing --tags prod
+gateway secret set SIGNING_KEY --file ./signing.pem   # multi-line values, or pipe them in
 gateway secret list --tag prod
 gateway env --consumer billing          # dotenv to stdout
 gateway rotation-report
@@ -152,6 +153,9 @@ gateway audit --limit 50
 ```
 
 Secret names must match `/^[A-Z][A-Z0-9_]{0,127}$/`.
+
+A file or a pipe is stored in full, less one final line ending. A multi-line paste
+at the prompt is refused, and so is input that is not UTF-8 text.
 
 `gateway env` and `GET /v1/env` emit values exactly as stored, except that a value
 containing a line break is single-quoted, with `'` written as `'\''`. Unquoted, its

@@ -68,52 +68,75 @@ function maskPromptOutput(rl: ReturnType<typeof createInterface>, label: string)
   };
 }
 
-function promptHidden(prompt: string): Promise<string> {
+/** How long to wait after a line for the rest of a multi-line paste. */
+const PASTE_SETTLE_MS = 100;
+
+/**
+ * Prompt on a TTY without echoing, and return every line that arrived.
+ *
+ * A pasted PEM key is several lines. Stopping at the first one would store a
+ * truncated value and leave the rest to be typed into the shell, so keep
+ * reading until the input settles and let the caller refuse it.
+ */
+function promptHiddenLines(prompt: string): Promise<string[]> {
   return new Promise((resolve) => {
-    const isTTY = Boolean(process.stdin.isTTY);
-    // `terminal` must be true for the input to be masked: only then does
-    // readline put the TTY into raw mode (disabling the terminal's own echo)
-    // and do its own echoing — which we then suppress. With only `input` set,
-    // raw mode is never enabled and the terminal echoes the typed value.
-    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: isTTY });
+    // `terminal: true` puts the TTY into raw mode (disabling the terminal's own
+    // echo) and makes readline do the echoing, which maskPromptOutput suppresses.
+    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+    const lines: string[] = [];
+    let timer: NodeJS.Timeout | undefined;
 
-    // On EOF with no line at all (`printf '' | gateway secret set X`), question's
-    // callback never fires: the promise never settles and the process exits 0
-    // having done nothing, reporting success for a no-op. Resolve '' instead and
-    // let the caller reject it.
-    let answered = false;
-    rl.on('close', () => {
-      if (!answered) {
-        answered = true;
-        resolve('');
-      }
-    });
-
-    if (isTTY) {
-      // Keystrokes must never echo, but the prompt must stay visible — see
-      // maskPromptOutput. (Non-TTY input — pipes, tests — has nothing to mask.)
-      maskPromptOutput(rl, prompt);
-      rl.question(prompt, (answer) => {
-        answered = true;
+    rl.on('line', (line) => {
+      lines.push(line);
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        // The last line of a paste may have no line ending, so it raised no event.
+        if (rl.line !== '') lines.push(rl.line);
         rl.close();
-        process.stdout.write('\n');
-        resolve(answer);
-      });
-      return;
-    }
-
-    rl.question(prompt, (answer) => {
-      answered = true;
-      rl.close();
-      resolve(answer);
+      }, PASTE_SETTLE_MS);
     });
+    rl.on('close', () => {
+      clearTimeout(timer);
+      process.stdout.write('\n');
+      resolve(lines);
+    });
+
+    maskPromptOutput(rl, prompt);
+    rl.setPrompt(prompt);
+    rl.prompt();
   });
+}
+
+/** Values are stored as text. Refuse bytes that would be changed by decoding. */
+function decodeText(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error('the value is not UTF-8 text, so it cannot be stored as it is. Encode it first, for example with base64.');
+  }
+}
+
+async function readAllStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk as Buffer));
+  return decodeText(Buffer.concat(chunks));
+}
+
+/** Drop the one line ending that `echo`, a heredoc or an editor adds. */
+function stripFinalNewline(value: string): string {
+  return value.replace(/\r?\n$/, '');
+}
+
+/** " (6 lines)" for a multi-line value, so a truncated store is visible at once. */
+function lineCountNote(value: string): string {
+  const lines = value.split('\n').length;
+  return lines > 1 ? ` (${lines} lines)` : '';
 }
 
 /**
  * Read two hidden lines from a *single* readline interface.
  *
- * Two sequential promptHidden() calls cannot share a piped stdin: the first
+ * Two sequential single-line prompts cannot share a piped stdin: the first
  * interface consumes the stream, and closing it leaves the second at EOF, so
  * the confirmation always reads back empty and every scripted invocation looks
  * like a mismatch. One interface, two questions.
@@ -160,8 +183,11 @@ function promptHiddenPair(firstPrompt: string, secondPrompt: string): Promise<[s
   });
 }
 
-async function readSecretValue(providedValue?: string): Promise<string> {
-  if (providedValue !== undefined) return providedValue;
+async function readSecretValue(opts: { value?: string; file?: string }): Promise<string> {
+  if (opts.value !== undefined && opts.file !== undefined) {
+    throw new Error('pass --value or --file, not both');
+  }
+  if (opts.value !== undefined) return opts.value;
 
   // `secret set` is a destructive upsert, and the two ways a prompt can come
   // back empty both used to silently overwrite the stored value with '':
@@ -175,10 +201,25 @@ async function readSecretValue(providedValue?: string): Promise<string> {
   //
   // Piping a real value in with no --value stays supported — that is a genuine
   // scripting path. Only the empty result is refused.
-  const value = await promptHidden('Secret value: ');
-  if (value === '') {
+  let value: string;
+  if (opts.file !== undefined) {
+    value = stripFinalNewline(decodeText(readFileSync(opts.file)));
+  } else if (process.stdin.isTTY) {
+    const lines = await promptHiddenLines('Secret value: ');
+    if (lines.length > 1) {
+      throw new Error(
+        `refusing a ${lines.length}-line paste at the prompt: nothing was stored. ` +
+          'Use --file <path>, or pipe the value in.',
+      );
+    }
+    value = lines[0] ?? '';
+  } else {
+    value = stripFinalNewline(await readAllStdin());
+  }
+
+  if (/^[\r\n]*$/.test(value)) {
     throw new Error(
-      'refusing to store an empty value (bare Enter, or EOF on a non-TTY stdin). ' +
+      'refusing to store an empty value (bare Enter, an empty file, or EOF on a non-TTY stdin). ' +
         'Use `secret grant` to change consumers or tags without touching the value, ' +
         "or pass --value '' explicitly if you really mean to blank it.",
     );
@@ -429,13 +470,14 @@ secret
 secret
   .command('set <name>')
   .description('Create or update a secret (upsert) — OVERWRITES the value')
-  .option('--value <val>', 'Secret value. Omitting it prompts (TTY only); an empty answer is refused, not stored')
+  .option('--value <val>', 'Secret value. Without --value or --file it is prompted for, or read in full from a pipe')
+  .option('--file <path>', 'Read the value from a file, for example a PEM key. One final newline is dropped')
   .option('--consumers <list>', 'Comma-separated consumer names')
   .option('--tags <list>', 'Comma-separated tags')
   .option('--rotation-days <n>', 'Rotation policy in days')
-  .action(cliAction(async (name: string, opts: { value?: string; consumers?: string; tags?: string; rotationDays?: string }) => {
+  .action(cliAction(async (name: string, opts: { value?: string; file?: string; consumers?: string; tags?: string; rotationDays?: string }) => {
     const remote = getRemoteConfigFromEnv();
-    const value = await readSecretValue(opts.value);
+    const value = await readSecretValue(opts);
     const consumers = opts.consumers !== undefined ? opts.consumers.split(',').map(s => s.trim()) : undefined;
     const tags = opts.tags !== undefined ? opts.tags.split(',').map(s => s.trim()) : undefined;
     const rotationDays = opts.rotationDays ? parseInt(opts.rotationDays, 10) : undefined;
@@ -445,10 +487,10 @@ secret
       const exists = await client.secretExists(name);
       if (exists) {
         await client.updateSecret(name, { value, consumers, tags, rotation_days: rotationDays });
-        console.log(`Secret '${name}' updated.`);
+        console.log(`Secret '${name}' updated${lineCountNote(value)}.`);
       } else {
         await client.createSecret({ name, value, consumers: consumers ?? [], tags: tags ?? [], rotation_days: rotationDays });
-        console.log(`Secret '${name}' created.`);
+        console.log(`Secret '${name}' created${lineCountNote(value)}.`);
       }
       return;
     }
@@ -458,10 +500,10 @@ secret
       const existing = storage.getSecret(name);
       if (existing) {
         service.updateSecret(name, { value, consumers, tags, rotation_days: rotationDays }, 'cli', 'local');
-        console.log(`Secret '${name}' updated.`);
+        console.log(`Secret '${name}' updated${lineCountNote(value)}.`);
       } else {
         service.createSecret({ name, value, consumers: consumers ?? [], tags: tags ?? [], rotation_days: rotationDays }, 'cli', 'local');
-        console.log(`Secret '${name}' created.`);
+        console.log(`Secret '${name}' created${lineCountNote(value)}.`);
       }
     } finally {
       storage.close();

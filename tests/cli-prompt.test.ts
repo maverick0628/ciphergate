@@ -46,12 +46,46 @@ describe('secret set — non-TTY (piped) value still reads correctly', () => {
     const init = await run(['init'], env);
     expect(init.code).toBe(0);
 
-    // No --value: the value is read from stdin via promptHidden (non-TTY path).
+    // No --value: the value is read from stdin (non-TTY path).
     const set = await run(['secret', 'set', 'MY_SECRET'], env, 'piped-secret-123\n');
     expect(set.code).toBe(0);
 
     const get = await run(['secret', 'get', 'MY_SECRET'], env);
     expect(get.stdout.trim()).toBe('piped-secret-123');
+  });
+
+  const MULTILINE = 'first line\nsecond line\nthird line\nlast line';
+
+  it('stores every line of a piped multi-line value', async () => {
+    await run(['init'], env);
+    const set = await run(['secret', 'set', 'MULTI'], env, `${MULTILINE}\n`);
+    expect(set.code).toBe(0);
+    expect(set.stdout).toContain('(4 lines)');
+    expect(set.stdout).not.toContain('second line');
+    expect((await run(['secret', 'get', 'MULTI'], env)).stdout).toBe(`${MULTILINE}\n`);
+  });
+
+  it('stores a file with --file, and refuses --file with --value', async () => {
+    await run(['init'], env);
+    const path = join(dir, 'value.txt');
+    writeFileSync(path, `${MULTILINE}\n`);
+    expect((await run(['secret', 'set', 'MULTI', '--file', path], env)).code).toBe(0);
+    expect((await run(['secret', 'get', 'MULTI'], env)).stdout).toBe(`${MULTILINE}\n`);
+
+    expect((await run(['secret', 'set', 'MULTI', '--file', path, '--value', 'x'], env)).code).not.toBe(0);
+    writeFileSync(path, '\n');
+    expect((await run(['secret', 'set', 'MULTI', '--file', path], env)).code).not.toBe(0);
+    expect((await run(['secret', 'get', 'MULTI'], env)).stdout).toBe(`${MULTILINE}\n`);
+  });
+
+  it('refuses a binary file and leaves the stored value alone', async () => {
+    await run(['init'], env);
+    await run(['secret', 'set', 'MULTI', '--value', 'before'], env);
+    const path = join(dir, 'binary.der');
+    writeFileSync(path, Buffer.from([0x30, 0x82, 0xff, 0xfe, 0x00]));
+    const set = await run(['secret', 'set', 'MULTI', '--file', path], env);
+    expect(set.code).not.toBe(0);
+    expect((await run(['secret', 'get', 'MULTI'], env)).stdout.trim()).toBe('before');
   });
 
   it('does not echo the piped value back to stdout', async () => {
