@@ -64,7 +64,9 @@ async function hiddenEnv(args: { tag?: string; names?: string[] }, gatewayUrl: s
   const res = await fetch(`${gatewayUrl}/v1/secrets${query}`, { headers });
   if (!res.ok) return await res.text();
   const { secrets } = await res.json() as { secrets: Array<{ name: string }> };
-  const wanted = args.names?.length ? new Set(args.names) : null;
+  // Read the list as /v1/env does, so both modes select the same secrets.
+  const names = args.names?.join(',');
+  const wanted = names ? new Set(names.split(',').map((n) => n.trim()).filter(Boolean)) : null;
   return secrets.filter((s) => !wanted || wanted.has(s.name)).map((s) => `${s.name}=<hidden>`).join('\n');
 }
 

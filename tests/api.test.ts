@@ -12,6 +12,7 @@ import { deriveKey } from '../src/storage/crypto.js';
 import { registerAuth, resetRateLimitState } from '../src/api/middleware.js';
 import { registerRoutes } from '../src/api/routes.js';
 import { loadConfig } from '../src/config.js';
+import { handleToolCall } from '../src/mcp/tools.js';
 
 async function createTestApp() {
   const env = createTestEnv();
@@ -611,6 +612,26 @@ describe('REST API', () => {
     const res = await get('never-seen-key');
     expect(res.statusCode).toBe(429);
     expect(res.json().message).not.toContain('with this API key');
+  });
+
+  it('MCP get_env selects the same secrets hidden as revealed', async () => {
+    for (const [name, tags] of [['ENV_ONE', ['t']], ['ENV_TWO', ['t']], ['ENV_THREE', []]] as Array<[string, string[]]>) {
+      ctx.service.createSecret({ name, value: 'v', consumers: ['reader'], tags }, 'admin', 'test');
+    }
+    const url = await ctx.app.listen({ port: 0, host: '127.0.0.1' });
+    const selected = async (args: Record<string, unknown>) =>
+      (await handleToolCall('get_env', args, url, ctx.readerKey)).split('\n').filter(Boolean).map((line) => line.split('=')[0]);
+    for (const [args, expected] of [
+      [{}, ['ENV_ONE', 'ENV_THREE', 'ENV_TWO']],
+      [{ names: [] }, ['ENV_ONE', 'ENV_THREE', 'ENV_TWO']],
+      [{ names: [' ENV_ONE '] }, ['ENV_ONE']],
+      [{ names: ['ENV_ONE, ENV_TWO', 'NO_SUCH'] }, ['ENV_ONE', 'ENV_TWO']],
+      [{ names: [','] }, []],
+      [{ names: ['ENV_ONE', 'ENV_THREE'], tag: 't' }, ['ENV_ONE']],
+    ] as Array<[Record<string, unknown>, string[]]>) {
+      expect((await selected(args)).sort()).toEqual(expected);
+      expect((await selected({ ...args, reveal: true })).sort()).toEqual(expected);
+    }
   });
 
   it('records invalid, expired and revoked keys without storing the key', async () => {
