@@ -96,7 +96,8 @@ The MCP and agent-policy rows are the ones without a real competitor today.
 - **CLI** — `gateway`, for init, consumers, secrets, env output, backup, restore
   and import. Works against a local database or a remote gateway.
 - **MCP server** — stdio *and* streamable-http, four tools: `get_secret`,
-  `list_secrets`, `get_env`, `rotation_report`.
+  `list_secrets`, `get_env`, `rotation_report`. Values are masked unless the call
+  passes `reveal: true`.
 - **Scoped-injector proxy** — `gateway-proxy` launches downstream MCP servers
   with credentials injected at runtime, so they never store keys and every read
   is audited. `gateway-proxy guard` adds policy enforcement.
@@ -163,6 +164,20 @@ later lines would read as extra assignments.
 
 Wire it into an MCP client by pointing at `dist/mcp-server.js`, or run the HTTP
 transport with `MCP_TRANSPORT=http`. See [docs/mcp-http-transport.md](docs/mcp-http-transport.md).
+
+**The MCP tools hide values by default. This is a breaking change:** in 1.4.1 and
+earlier, `get_secret` and `get_env` always returned plaintext.
+
+| Tool | Default | With `reveal: true` |
+|---|---|---|
+| `get_secret` | `name`, `masked` and `version`, no `value` field | adds `value`, the plaintext |
+| `get_env` | `NAME=<hidden>` for each secret | `NAME=value`, the plaintext |
+
+`reveal` must be the boolean `true`. A client that needs the real value has to pass it,
+and that value then stays in the conversation and any saved transcript. This limits
+accidental exposure and is not an access control: any caller holding the key can
+reveal. `get_env` also rejects a `names` argument that is not an array of names, which
+it used to ignore. The REST API, the CLI, `mcp-wrap` and `gateway-proxy` are unchanged.
 
 To hand a credential to a process without it ever being stored in that process's
 config, use [`scripts/mcp-wrap`](docs/mcp-wrap.md):

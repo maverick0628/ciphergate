@@ -18,6 +18,14 @@ describe('MCP Tools', () => {
     expect(getTool.inputSchema.required).toContain('name');
   });
 
+  it('get_secret and get_env offer an optional reveal flag', () => {
+    for (const name of ['get_secret', 'get_env']) {
+      const { inputSchema } = createMcpTools().find((t) => t.name === name)!;
+      expect(inputSchema.properties.reveal.type).toBe('boolean');
+      expect(inputSchema.required ?? []).not.toContain('reveal');
+    }
+  });
+
   it('list_secrets has optional tag parameter', () => {
     const tools = createMcpTools();
     const listTool = tools.find((t) => t.name === 'list_secrets')!;
