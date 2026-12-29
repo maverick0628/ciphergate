@@ -3,8 +3,7 @@ import type { StorageBackend } from '../storage/interface.js';
 import type { Secret, SecretResponse, SecretMetadata, BatchResponse, RotationReportEntry, GatewayStatus, UiSecretDetail, UiSecretSummary, RotationState } from '../types.js';
 import type { SecretCache } from './cache.js';
 import type { AuditLogger } from './audit.js';
-
-const GATEWAY_VERSION = '1.0.0';
+import { VERSION } from '../version.js';
 
 /**
  * Rotation state for the UI, which reports "no policy" as its own thing rather
@@ -478,7 +477,7 @@ export class SecretsService {
 
     return {
       uptime_seconds: uptimeSeconds,
-      version: GATEWAY_VERSION,
+      version: VERSION,
       tls_enabled: tlsEnabled,
       secrets: {
         total: secretCount.total,

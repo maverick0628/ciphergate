@@ -14,6 +14,7 @@ import { AuditLogger } from './core/audit.js';
 import { SecretsService, formatEnv } from './core/secrets-service.js';
 import { getRemoteConfigFromEnv, RemoteClient } from './cli-remote.js';
 import { setUiPassword } from './ui/credentials.js';
+import { VERSION } from './version.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -297,7 +298,7 @@ function listAllSecrets(dbPath: string, tag?: string): Array<{ name: string; ver
 // ── Program ───────────────────────────────────────────────────────────────────
 
 export const program = new Command();
-program.name('gateway').version('1.1.0').exitOverride();
+program.name('gateway').version(VERSION).exitOverride();
 
 // ── gateway init ──────────────────────────────────────────────────────────────
 

@@ -1,6 +1,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createMcpTools, handleToolCall } from './tools.js';
+import { VERSION } from '../version.js';
 
 /**
  * Build a fully-wired MCP {@link Server} that proxies tool calls to the gateway
@@ -13,7 +14,7 @@ import { createMcpTools, handleToolCall } from './tools.js';
  */
 export function buildGatewayMcpServer(gatewayUrl: string, consumerKey: string): Server {
   const server = new Server(
-    { name: 'ciphergate', version: '1.1.0' },
+    { name: 'ciphergate', version: VERSION },
     { capabilities: { tools: {} } },
   );
 
