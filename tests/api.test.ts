@@ -12,6 +12,7 @@ import { deriveKey } from '../src/storage/crypto.js';
 import { registerAuth, resetRateLimitState } from '../src/api/middleware.js';
 import { registerRoutes } from '../src/api/routes.js';
 import { loadConfig } from '../src/config.js';
+import { handleToolCall } from '../src/mcp/tools.js';
 
 async function createTestApp() {
   const env = createTestEnv();
@@ -26,7 +27,7 @@ async function createTestApp() {
   const service = new SecretsService(storage, key, cache, audit);
 
   const app = Fastify({ logger: false });
-  registerAuth(app, auth);
+  registerAuth(app, auth, audit);
   registerRoutes(app, service, auth, loadConfig(), Date.now());
 
   // Create admin and reader consumers for tests
@@ -441,6 +442,50 @@ describe('REST API', () => {
 
   // ── History ───────────────────────────────────────────────────────────────
 
+  it('GET /v1/secret/:name/history — refuses a consumer without a grant', async () => {
+    ctx.service.createSecret({ name: 'HIST_PRIVATE', value: 'v', consumers: [], tags: [] }, 'admin', 'test');
+    const url = '/v1/secret/HIST_PRIVATE/history';
+    const denied = await ctx.app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${ctx.readerKey}` } });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json().history).toBeUndefined();
+
+    ctx.service.updateSecret('HIST_PRIVATE', { consumers: ['reader'] }, 'admin', 'test');
+    const granted = await ctx.app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${ctx.readerKey}` } });
+    expect(granted.statusCode).toBe(200);
+  });
+
+  it('GET /v1/secret/:name/history — 404 for a missing secret', async () => {
+    const res = await ctx.app.inject({
+      method: 'GET', url: '/v1/secret/NO_SUCH/history', headers: { authorization: `Bearer ${ctx.adminKey}` },
+    });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it.each(['PUT', 'DELETE'] as const)('%s /v1/secret/:name — 404 for a missing secret', async (method) => {
+    const res = await ctx.app.inject({
+      method, url: '/v1/secret/NO_SUCH', headers: { authorization: `Bearer ${ctx.adminKey}` },
+      payload: method === 'PUT' ? { value: 'x' } : undefined,
+    });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it.each(['abc', '0', '-1', '1.5'])('GET /v1/audit?limit=%s — 400', async (limit) => {
+    const res = await ctx.app.inject({
+      method: 'GET', url: `/v1/audit?limit=${limit}`, headers: { authorization: `Bearer ${ctx.adminKey}` },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('GET /v1/env — quotes a multi-line value and leaves the others as stored', async () => {
+    ctx.service.createSecret({ name: 'ENV_A_PEM', value: "L1\nEVIL=1\nit's", consumers: ['reader'], tags: [] }, 'admin', 'test');
+    ctx.service.createSecret({ name: 'ENV_B_PLAIN', value: 'a b$c"d', consumers: ['reader'], tags: [] }, 'admin', 'test');
+    const res = await ctx.app.inject({
+      method: 'GET', url: '/v1/env', headers: { authorization: `Bearer ${ctx.readerKey}` },
+    });
+    expect(res.body).toBe(`ENV_A_PEM="L1\nEVIL=1\nit's"\nENV_B_PLAIN=a b$c"d\n`);
+    expect(ctx.storage.getAuditLog({}).some(e => e.ip_address === 'internal')).toBe(false);
+  });
+
   it('GET /v1/secret/:name/history — version history', async () => {
     await ctx.app.inject({
       method: 'POST',
@@ -516,5 +561,102 @@ describe('REST API', () => {
       headers: { authorization: `Bearer ${ctx.readerKey}` },
     });
     expect(readerRes.statusCode).toBe(403);
+  });
+
+  // ── Auth-failure lockout ──────────────────────────────────────────────────
+
+  it('a stale key retried past the limit is locked, and a good key from the same IP still works', async () => {
+    const get = (key: string) =>
+      ctx.app.inject({ method: 'GET', url: '/v1/secret/NONEXISTENT', headers: { authorization: `Bearer ${key}` } });
+
+    for (let i = 0; i < 6; i++) expect((await get('stale-key')).statusCode).toBe(401);
+    expect((await get('stale-key')).statusCode).toBe(429);
+
+    const good = await get(ctx.adminKey);
+    expect(good.statusCode).not.toBe(429);
+    expect(good.statusCode).not.toBe(401);
+  });
+
+  it('distinct bad keys past the limit still lock the IP for every key', async () => {
+    const get = (key: string) =>
+      ctx.app.inject({ method: 'GET', url: '/v1/secret/NONEXISTENT', headers: { authorization: `Bearer ${key}` } });
+
+    for (let i = 0; i < 6; i++) expect((await get(`guess-${i}`)).statusCode).toBe(401);
+    expect((await get(ctx.adminKey)).statusCode).toBe(429);
+  });
+
+  it('expired and revoked keys lock only themselves, never the IP', async () => {
+    const get = (key: string) =>
+      ctx.app.inject({ method: 'GET', url: '/v1/secret/NONEXISTENT', headers: { authorization: `Bearer ${key}` } });
+
+    const stale: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      stale.push(ctx.auth.createConsumer(`expired-${i}`, 'reader', undefined, '2020-01-01T00:00:00Z').apiKey);
+    }
+    for (let i = 0; i < 4; i++) {
+      stale.push(ctx.auth.createConsumer(`revoked-${i}`, 'reader').apiKey);
+      ctx.storage.revokeConsumer(`revoked-${i}`);
+    }
+    for (const key of stale) expect((await get(key)).statusCode).toBe(401);
+
+    const good = await get(ctx.adminKey);
+    expect(good.statusCode).not.toBe(429);
+    expect(good.statusCode).not.toBe(401);
+  });
+
+  it('a locked IP answers 429 even for a key that is not itself locked', async () => {
+    const get = (key: string) =>
+      ctx.app.inject({ method: 'GET', url: '/v1/secret/NONEXISTENT', headers: { authorization: `Bearer ${key}` } });
+
+    for (let i = 0; i < 6; i++) await get(`guess-${i}`);
+    const res = await get('never-seen-key');
+    expect(res.statusCode).toBe(429);
+    expect(res.json().message).not.toContain('with this API key');
+  });
+
+  it('MCP get_env selects the same secrets hidden as revealed', async () => {
+    for (const [name, tags] of [['ENV_ONE', ['t']], ['ENV_TWO', ['t']], ['ENV_THREE', []]] as Array<[string, string[]]>) {
+      ctx.service.createSecret({ name, value: 'v', consumers: ['reader'], tags }, 'admin', 'test');
+    }
+    const url = await ctx.app.listen({ port: 0, host: '127.0.0.1' });
+    const selected = async (args: Record<string, unknown>) =>
+      (await handleToolCall('get_env', args, url, ctx.readerKey)).split('\n').filter(Boolean).map((line) => line.split('=')[0]);
+    for (const [args, expected] of [
+      [{}, ['ENV_ONE', 'ENV_THREE', 'ENV_TWO']],
+      [{ names: [] }, ['ENV_ONE', 'ENV_THREE', 'ENV_TWO']],
+      [{ names: [' ENV_ONE '] }, ['ENV_ONE']],
+      [{ names: ['ENV_ONE, ENV_TWO', 'NO_SUCH'] }, ['ENV_ONE', 'ENV_TWO']],
+      [{ names: [','] }, []],
+      [{ names: ['ENV_ONE', 'ENV_THREE'], tag: 't' }, ['ENV_ONE']],
+    ] as Array<[Record<string, unknown>, string[]]>) {
+      expect((await selected(args)).sort()).toEqual(expected);
+      expect((await selected({ ...args, reveal: true })).sort()).toEqual(expected);
+    }
+  });
+
+  it('records invalid, expired and revoked keys without storing the key', async () => {
+    const expired = ctx.auth.createConsumer('old-job', 'reader', undefined, '2020-01-01T00:00:00.000Z').apiKey;
+    const revoked = ctx.auth.createConsumer('gone-job', 'reader').apiKey;
+    ctx.storage.revokeConsumer('gone-job');
+    const keys = ['not-a-real-key', expired, revoked];
+    for (const key of keys) {
+      const res = await ctx.app.inject({ method: 'GET', url: '/v1/secrets', headers: { authorization: `Bearer ${key}` } });
+      expect(res.statusCode).toBe(401);
+    }
+    const rows = ctx.storage.getAuditLog({}).filter(e => e.action === 'auth_failure');
+    expect(rows.map(r => r.consumer).sort()).toEqual(['gone-job', 'old-job', 'unknown']);
+    expect(rows.find(r => r.consumer === 'unknown')!.details).toMatch(/^invalid key [0-9a-f]{8}$/);
+    expect(rows.find(r => r.consumer === 'old-job')!.details).toMatch(/^expired key /);
+    for (const key of keys) expect(JSON.stringify(rows)).not.toContain(key);
+  });
+
+  it('a missing Authorization header is not counted toward any lockout', async () => {
+    for (let i = 0; i < 10; i++) {
+      expect((await ctx.app.inject({ method: 'GET', url: '/v1/secret/NONEXISTENT' })).statusCode).toBe(401);
+    }
+    const good = await ctx.app.inject({
+      method: 'GET', url: '/v1/secret/NONEXISTENT', headers: { authorization: `Bearer ${ctx.adminKey}` },
+    });
+    expect(good.statusCode).not.toBe(429);
   });
 });

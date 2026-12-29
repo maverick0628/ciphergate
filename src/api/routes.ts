@@ -151,6 +151,9 @@ export function registerRoutes(
       if (!isValidConsumers(consumers)) {
         return reply.status(400).send({ error: 'bad_request', message: 'consumers must be an array of non-empty strings' });
       }
+      if (!service.hasSecret(name)) {
+        return reply.status(404).send({ error: 'not_found', message: `Secret '${name}' not found` });
+      }
       const result = service.updateSecret(name, { value, description, consumers, tags, rotation_days }, consumer.name, request.ip ?? 'unknown');
       return reply.send(result);
     },
@@ -167,6 +170,9 @@ export function registerRoutes(
       if (!isValidSecretName(name)) {
         return reply.status(400).send({ error: 'bad_request', message: 'name must match /^[A-Z][A-Z0-9_]{0,127}$/' });
       }
+      if (!service.hasSecret(name)) {
+        return reply.status(404).send({ error: 'not_found', message: `Secret '${name}' not found` });
+      }
       service.deleteSecret(name, consumer.name, request.ip ?? 'unknown');
       return reply.status(204).send();
     },
@@ -180,7 +186,7 @@ export function registerRoutes(
       const consumer = request.consumer!;
       const { tag, names } = request.query;
       const namesList = names ? names.split(',').map(n => n.trim()).filter(Boolean) : undefined;
-      const result = service.getEnv(consumer.name, consumer.role, { tag, names: namesList });
+      const result = service.getEnv(consumer.name, consumer.role, { tag, names: namesList }, request.ip ?? 'unknown');
       reply.header('Content-Type', 'text/plain');
       return reply.send(result);
     },
@@ -204,6 +210,9 @@ export function registerRoutes(
     async (request, reply) => {
       if (!requireAdmin(request, reply)) return;
       const { limit, consumer, since } = request.query;
+      if (limit !== undefined && !/^[1-9]\d{0,8}$/.test(limit)) {
+        return reply.status(400).send({ error: 'bad_request', message: 'limit must be a positive integer' });
+      }
       const entries = service.getAuditLog({
         limit: limit ? parseInt(limit, 10) : 100,
         consumer,
@@ -229,9 +238,16 @@ export function registerRoutes(
   app.get<{ Params: { name: string } }>(
     '/v1/secret/:name/history',
     async (request, reply) => {
+      const consumer = request.consumer!;
       const { name } = request.params;
-      const result = service.getHistory(name);
-      return reply.send(result);
+      if (!isValidSecretName(name)) {
+        return reply.status(400).send({ error: 'bad_request', message: 'name must match /^[A-Z][A-Z0-9_]{0,127}$/' });
+      }
+      const refusal = service.checkAccess(name, consumer.name, consumer.role, request.ip ?? 'unknown');
+      if (refusal) {
+        return reply.status(refusal.status).send({ error: refusal.error, message: refusal.message });
+      }
+      return reply.send(service.getHistory(name));
     },
   );
 

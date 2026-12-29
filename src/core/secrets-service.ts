@@ -1,10 +1,9 @@
 import { encrypt, decrypt, maskValue } from '../storage/crypto.js';
 import type { StorageBackend } from '../storage/interface.js';
-import type { SecretResponse, SecretMetadata, BatchResponse, RotationReportEntry, GatewayStatus, UiSecretDetail, UiSecretSummary, RotationState } from '../types.js';
+import type { Secret, SecretResponse, SecretMetadata, BatchResponse, RotationReportEntry, GatewayStatus, UiSecretDetail, UiSecretSummary, RotationState } from '../types.js';
 import type { SecretCache } from './cache.js';
 import type { AuditLogger } from './audit.js';
-
-const GATEWAY_VERSION = '1.0.0';
+import { VERSION } from '../version.js';
 
 /**
  * Rotation state for the UI, which reports "no policy" as its own thing rather
@@ -24,6 +23,51 @@ function computeRotationStatus(updatedAt: string, rotationDays: number | null): 
   return 'ok';
 }
 
+type ServiceError = { error: string; status: number; message: string };
+
+/** Everything a dotenv parser treats as the end of a line, U+2028 and U+2029 included. */
+const LINE_BREAK = /[\r\n\u2028\u2029]/;
+
+/**
+ * A comment line that ends any quote still open. A dotenv parser that is looking
+ * for a closing quote finds one here with text after it, so it rejects it and
+ * goes back to the right one.
+ */
+const QUOTE_GUARD = '#\'-"-`-';
+
+/** Exact in a POSIX shell. Double quotes only where single quotes cannot hold the value. */
+function quoteEnvValue(value: string): string {
+  if (!value.includes("'")) return `'${value}'`;
+  return `"${value.replace(/[\\"$`]/g, '\\$&')}"`;
+}
+
+/**
+ * `NAME=value` entries, one after another. A value with a line break is quoted,
+ * because unquoted its later lines read as separate assignments. Every other
+ * value is emitted exactly as stored, since existing consumers parse that form.
+ *
+ * Two values can make a dotenv parser run past the end of an entry and read the
+ * lines of a multi-line value as assignments: a multi-line value ending in a
+ * backslash, which looks like an escaped closing quote, and a single-line value
+ * that starts with a quote. QUOTE_GUARD goes in only next to those.
+ */
+export function formatEnv(entries: Array<{ name: string; value: string }>): string {
+  const lines: string[] = [];
+  let quoteMayBeOpen = false;
+  for (const { name, value } of entries) {
+    if (!LINE_BREAK.test(value)) {
+      lines.push(`${name}=${value}`);
+      if (/^\s*['"`]/.test(value)) quoteMayBeOpen = true;
+      continue;
+    }
+    if (quoteMayBeOpen) lines.push(QUOTE_GUARD);
+    lines.push(`${name}=${quoteEnvValue(value)}`);
+    if (value.endsWith('\\')) lines.push(QUOTE_GUARD);
+    quoteMayBeOpen = false;
+  }
+  return lines.map((line) => `${line}\n`).join('');
+}
+
 export class SecretsService {
   constructor(
     private storage: StorageBackend,
@@ -32,12 +76,22 @@ export class SecretsService {
     private audit: AuditLogger,
   ) {}
 
-  getSecret(
+  hasSecret(name: string): boolean {
+    return this.storage.getSecret(name) !== undefined;
+  }
+
+  /** Null when the consumer may see this secret, otherwise the audited refusal. */
+  checkAccess(name: string, consumerName: string, consumerRole: string, ip: string): ServiceError | null {
+    const found = this.findAuthorized(name, consumerName, consumerRole, ip);
+    return 'error' in found ? found : null;
+  }
+
+  private findAuthorized(
     name: string,
     consumerName: string,
     consumerRole: string,
     ip: string,
-  ): SecretResponse | { error: string; status: number; message: string } {
+  ): Secret | ServiceError {
     const secret = this.storage.getSecret(name);
 
     if (!secret) {
@@ -50,6 +104,18 @@ export class SecretsService {
       this.audit.log({ consumer: consumerName, action: 'read', secret_name: name, success: 0, ip_address: ip, details: 'access_denied' });
       return { error: 'access_denied', status: 403, message: `Consumer '${consumerName}' does not have access to '${name}'` };
     }
+
+    return secret;
+  }
+
+  getSecret(
+    name: string,
+    consumerName: string,
+    consumerRole: string,
+    ip: string,
+  ): SecretResponse | ServiceError {
+    const secret = this.findAuthorized(name, consumerName, consumerRole, ip);
+    if ('error' in secret) return secret;
 
     // Check cache: if hit and version matches, return cached value
     const cached = this.cache.get(name);
@@ -193,6 +259,7 @@ export class SecretsService {
     consumerName: string,
     consumerRole: string,
     opts: { tag?: string; names?: string[] },
+    ip = 'internal',
   ): string {
     // Admin gets all secrets; regular consumers only get their assigned secrets
     let secrets = consumerRole === 'admin'
@@ -207,15 +274,15 @@ export class SecretsService {
     // Filter by names if provided
     const filtered = opts.names ? secrets.filter(s => opts.names!.includes(s.name)) : secrets;
 
-    const lines: string[] = [];
+    const entries: Array<{ name: string; value: string }> = [];
     for (const secret of filtered) {
-      const result = this.getSecret(secret.name, consumerName, consumerRole, 'internal');
+      const result = this.getSecret(secret.name, consumerName, consumerRole, ip);
       if (!('error' in result)) {
-        lines.push(`${secret.name}=${result.value}`);
+        entries.push({ name: secret.name, value: result.value });
       }
     }
 
-    return lines.join('\n') + (lines.length > 0 ? '\n' : '');
+    return formatEnv(entries);
   }
 
   rotationReport(): { due: RotationReportEntry[]; overdue: RotationReportEntry[]; ok: RotationReportEntry[] } {
@@ -410,7 +477,7 @@ export class SecretsService {
 
     return {
       uptime_seconds: uptimeSeconds,
-      version: GATEWAY_VERSION,
+      version: VERSION,
       tls_enabled: tlsEnabled,
       secrets: {
         total: secretCount.total,

@@ -92,11 +92,12 @@ The MCP and agent-policy rows are the ones without a real competitor today.
 ## Architecture
 
 - **REST API** — Fastify on `:8400`. Consumer-scoped bearer keys, per-endpoint
-  rate limits, per-IP lockout, in-process cache with TTL.
+  rate limits, lockout per failing key and per IP, in-process cache with TTL.
 - **CLI** — `gateway`, for init, consumers, secrets, env output, backup, restore
   and import. Works against a local database or a remote gateway.
 - **MCP server** — stdio *and* streamable-http, four tools: `get_secret`,
-  `list_secrets`, `get_env`, `rotation_report`.
+  `list_secrets`, `get_env`, `rotation_report`. Values are masked unless the call
+  passes `reveal: true`.
 - **Scoped-injector proxy** — `gateway-proxy` launches downstream MCP servers
   with credentials injected at runtime, so they never store keys and every read
   is audited. `gateway-proxy guard` adds policy enforcement.
@@ -145,6 +146,7 @@ docker compose up -d
 
 ```bash
 gateway secret set STRIPE_API_KEY --value 'sk-...' --consumers billing --tags prod
+gateway secret set SIGNING_KEY --file ./signing.pem   # multi-line values, or pipe them in
 gateway secret list --tag prod
 gateway env --consumer billing          # dotenv to stdout
 gateway rotation-report
@@ -153,8 +155,41 @@ gateway audit --limit 50
 
 Secret names must match `/^[A-Z][A-Z0-9_]{0,127}$/`.
 
+A file or a pipe is stored in full, less one final line ending. A multi-line paste
+at the prompt is refused, and so is input that is not UTF-8 text. The prompt waits 100 ms for
+more lines, so over a slow connection use `--file` for a multi-line value.
+
+`gateway env` and `GET /v1/env` emit a single-line value exactly as stored, unquoted. A
+value containing a line break (U+2028 and U+2029 included) is quoted, because its later lines would otherwise read as
+extra assignments: in single quotes, or in double quotes with `\`, `"`, `$` and `` ` ``
+escaped if it contains a `'`. A comment line may be added next to a value whose quotes or
+final backslash could confuse a parser.
+
+| Reader | Multi-line values |
+|---|---|
+| npm `dotenv` 16 to 18 | Read as one value, with carriage returns turned into newlines. **Not exact** for a double-quoted value that also holds `\`, `"`, `$` or `` ` ``: the added backslashes stay in the value, and a literal `\n` or `\r` in it becomes a real line break |
+| `sh`, `bash`, `zsh` | Exact. Single-line values are not quoted for a shell, so do not `source` output holding one with spaces or shell characters |
+| Line-based readers such as `docker run --env-file` | **Not supported.** They take each line as its own entry, so leave multi-line secrets out with `--names` or `--tag` |
+| Any other parser, including `node --env-file` | **Not tested.** |
+
+For an exact value every time, use `GET /v1/secret/:name` or [`mcp-wrap`](docs/mcp-wrap.md).
+
 Wire it into an MCP client by pointing at `dist/mcp-server.js`, or run the HTTP
 transport with `MCP_TRANSPORT=http`. See [docs/mcp-http-transport.md](docs/mcp-http-transport.md).
+
+**The MCP tools hide values by default. This is a breaking change:** in 1.4.1 and
+earlier, `get_secret` and `get_env` always returned plaintext.
+
+| Tool | Default | With `reveal: true` |
+|---|---|---|
+| `get_secret` | `name`, `masked` and `version`, no `value` field | adds `value`, the plaintext |
+| `get_env` | `NAME=<hidden>` for each secret | `NAME=value`, the plaintext |
+
+`reveal` must be the boolean `true`. A client that needs the real value has to pass it,
+and that value then stays in the conversation and any saved transcript. This limits
+accidental exposure and is not an access control: any caller holding the key can
+reveal. `get_env` also rejects a `names` argument that is not an array of names, which
+it used to ignore. The REST API, the CLI, `mcp-wrap` and `gateway-proxy` are unchanged.
 
 To hand a credential to a process without it ever being stored in that process's
 config, use [`scripts/mcp-wrap`](docs/mcp-wrap.md):

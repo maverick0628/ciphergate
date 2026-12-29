@@ -5,6 +5,41 @@ Why things are the way they are. Newest first.
 Operational entries about the private deployment this was extracted from have
 been left out. What remains is the reasoning that shaped the code.
 
+## 2026-12-29 — API auth is decided on the matched route
+
+The API's auth hook and rate limiter chose what to act on from the request's URL
+string. They now use the route Fastify matched, for the reason given below under
+"Never gate authentication on a raw URL string". Every matched route needs a key unless
+it is listed as keyless, and only `/health` is, so a route added later is closed until
+someone opens it. Rate limits count per matched route and its decoded parameters, which
+keeps the one bucket per secret. A path that matches no route has no handler to protect,
+and still answers 401 under `/v1/` and 404 elsewhere.
+
+## 2026-12-29 — MCP reads are masked unless the caller asks to reveal
+
+**Breaking.** `get_secret` and `get_env` returned plaintext, which then stayed in the
+conversation and its saved transcript, though many calls only need to know that a secret
+exists. Both now return masked or hidden values unless `reveal` is `true`. REST, the CLI,
+`mcp-wrap` and `gateway-proxy` are unchanged, so programs still get real values. This
+lowers accidental exposure and is not an access control: a caller holding the key can
+still reveal.
+
+## 2026-12-29 — API lockout uses two buckets
+
+Failures were counted per address, so one stale key retried by a scheduled job locked out
+every other consumer on its host. A failing key now locks only itself, keyed on the address
+and a hash tag of the key. The per-address bucket counts distinct unknown keys, so cycling
+through guesses still locks the address at the same rate. An expired or revoked key matched
+a stored hash, so it is a stale job rather than a guess and never counts toward the address.
+Raising the limit was rejected: it hides the next stale key and gives a guesser more tries.
+
+## 2026-12-29 — `secret set` refuses a multi-line paste
+
+A piped value was cut at its first line. A pipe or `--file` is now stored in full, less one
+final line ending. A multi-line paste at the prompt is refused rather than stored, because a
+prompt cannot tell a finished paste from a slow one, and storing part of a key destroys the
+old value. Input that is not UTF-8 is refused too, since decoding would change it.
+
 ## 2026-11-16 — Match REST consumer validation to the browser
 
 Validate supplied consumer lists on both REST secret write methods before storage. Omitting the field preserves the existing create and partial-update defaults. Use a dedicated linked worktree because the managed checkout did not return during setup. Retain the verified commit locally until the coordinated release is approved.

@@ -65,7 +65,7 @@ async function main() {
   const app = Fastify(fastifyOpts);
 
   // Register middleware
-  registerAuth(app, auth);
+  registerAuth(app, auth, audit);
   if (config.rateLimitEnabled) registerRateLimiter(app);
 
   // Register routes

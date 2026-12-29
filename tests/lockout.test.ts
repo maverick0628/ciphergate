@@ -2,8 +2,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   isLockedOut,
   recordFailure,
+  recordDistinctFailure,
   clearFailures,
   resetLockoutState,
+  lockoutStateSize,
   FAILURE_LIMIT,
   WINDOW_MS,
   LOCKOUT_MS,
@@ -79,5 +81,46 @@ describe('per-IP failure lockout', () => {
     resetLockoutState();
     expect(isLockedOut('api', '10.0.0.1')).toBe(false);
     expect(isLockedOut('ui', '10.0.0.9')).toBe(false);
+  });
+
+  it('counts one repeated tag once against the IP', () => {
+    for (let i = 0; i < 50; i++) recordDistinctFailure('api', '10.0.0.1', 'stale-key');
+    expect(isLockedOut('api', '10.0.0.1')).toBe(false);
+  });
+
+  it('locks the IP once distinct tags pass the limit', () => {
+    for (let i = 0; i <= FAILURE_LIMIT; i++) recordDistinctFailure('api', '10.0.0.1', `guess-${i}`);
+    expect(isLockedOut('api', '10.0.0.1')).toBe(true);
+  });
+
+  it('counts a repeated tag again once the window passes', () => {
+    recordDistinctFailure('api', '10.0.0.1', 'stale-key');
+    vi.advanceTimersByTime(WINDOW_MS + 1);
+    for (let i = 0; i < FAILURE_LIMIT; i++) recordDistinctFailure('api', '10.0.0.1', `guess-${i}`);
+    recordDistinctFailure('api', '10.0.0.1', 'stale-key');
+    expect(isLockedOut('api', '10.0.0.1')).toBe(true);
+  });
+
+  it('resetLockoutState forgets seen tags', () => {
+    recordDistinctFailure('api', '10.0.0.1', 'stale-key');
+    resetLockoutState();
+    for (let i = 0; i < FAILURE_LIMIT; i++) recordDistinctFailure('api', '10.0.0.1', `guess-${i}`);
+    recordDistinctFailure('api', '10.0.0.1', 'stale-key');
+    expect(isLockedOut('api', '10.0.0.1')).toBe(true);
+  });
+
+  it('sweeps one-off failures once they expire, so guessed keys do not accumulate', () => {
+    for (let i = 0; i < 100; i++) recordFailure('api-key', `10.0.0.1|guess-${i}`);
+    expect(lockoutStateSize()).toBe(100);
+    vi.advanceTimersByTime(WINDOW_MS + 1);
+    recordFailure('api-key', '10.0.0.1|next');
+    expect(lockoutStateSize()).toBe(1);
+  });
+
+  it('keeps an active lockout through a sweep', () => {
+    for (let i = 0; i <= FAILURE_LIMIT; i++) recordFailure('api-key', '10.0.0.1|stale');
+    vi.advanceTimersByTime(WINDOW_MS + 1);
+    recordFailure('api-key', '10.0.0.1|other');
+    expect(isLockedOut('api-key', '10.0.0.1|stale')).toBe(true);
   });
 });

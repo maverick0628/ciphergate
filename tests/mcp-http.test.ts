@@ -18,6 +18,10 @@ async function startStubGateway(): Promise<{ server: Server; url: string; lastAu
     if (req.url?.startsWith('/v1/secrets')) {
       return res.end(JSON.stringify({ secrets: [{ name: 'FOO' }, { name: 'BAR' }] }));
     }
+    if (req.url?.startsWith('/v1/env')) {
+      res.setHeader('Content-Type', 'text/plain');
+      return res.end('FOO=real-foo');
+    }
     if (req.url?.startsWith('/v1/rotation-report')) {
       return res.end(JSON.stringify({ entries: [] }));
     }
@@ -81,11 +85,29 @@ describe('streamable-http MCP transport', () => {
 
   it('proxies get_secret using the per-session key as the upstream Bearer token', async () => {
     const client = await connect({ Authorization: 'Bearer consumer-key-2' });
-    const result = await client.callTool({ name: 'get_secret', arguments: { name: 'OPENAI_API_KEY' } });
+    const result = await client.callTool({ name: 'get_secret', arguments: { name: 'OPENAI_API_KEY', reveal: true } });
     const text = (result.content as Array<{ type: string; text: string }>)[0].text;
     expect(text).toContain('s3cret-of-OPENAI_API_KEY');
     // The header-supplied key must be forwarded to the REST API as a Bearer token.
     expect(stub.lastAuth()).toBe('Bearer consumer-key-2');
+    await client.close();
+  });
+
+  it('hides values unless reveal is exactly true', async () => {
+    const client = await connect({ 'X-API-Key': 'k' });
+    const call = async (name: string, args: Record<string, unknown>) =>
+      ((await client.callTool({ name, arguments: args })).content as Array<{ text: string }>)[0].text;
+
+    const masked = await call('get_secret', { name: 'FOO' });
+    expect(JSON.parse(masked)).toEqual({ name: 'FOO', masked: '****', version: 3 });
+    expect(await call('get_secret', { name: 'FOO', reveal: 'true' })).not.toContain('s3cret');
+
+    expect(await call('get_env', {})).toBe('FOO=<hidden>\nBAR=<hidden>');
+    expect(await call('get_env', { names: ['BAR'] })).toBe('BAR=<hidden>');
+    expect(await call('get_env', { reveal: true })).toBe('FOO=real-foo');
+    for (const names of ['FOO', [''], [' '], [1]]) {
+      expect(await call('get_env', { names, reveal: true })).toContain('bad_request');
+    }
     await client.close();
   });
 

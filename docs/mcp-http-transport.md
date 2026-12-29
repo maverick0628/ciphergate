@@ -6,6 +6,9 @@ The MCP server (`mcp-server.js`) can run over **stdio** (local, default) or
 `buildGatewayMcpServer` factory — only the transport and where the consumer key
 comes from differ.
 
+`get_secret` and `get_env` return masked or hidden values unless the call passes
+`reveal: true`.
+
 This mirrors HashiCorp's Vault MCP server token model:
 
 | Transport | Consumer key source | When to use |
