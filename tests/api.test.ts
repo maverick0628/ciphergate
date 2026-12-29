@@ -26,7 +26,7 @@ async function createTestApp() {
   const service = new SecretsService(storage, key, cache, audit);
 
   const app = Fastify({ logger: false });
-  registerAuth(app, auth);
+  registerAuth(app, auth, audit);
   registerRoutes(app, service, auth, loadConfig(), Date.now());
 
   // Create admin and reader consumers for tests
@@ -560,5 +560,82 @@ describe('REST API', () => {
       headers: { authorization: `Bearer ${ctx.readerKey}` },
     });
     expect(readerRes.statusCode).toBe(403);
+  });
+
+  // ── Auth-failure lockout ──────────────────────────────────────────────────
+
+  it('a stale key retried past the limit is locked, and a good key from the same IP still works', async () => {
+    const get = (key: string) =>
+      ctx.app.inject({ method: 'GET', url: '/v1/secret/NONEXISTENT', headers: { authorization: `Bearer ${key}` } });
+
+    for (let i = 0; i < 6; i++) expect((await get('stale-key')).statusCode).toBe(401);
+    expect((await get('stale-key')).statusCode).toBe(429);
+
+    const good = await get(ctx.adminKey);
+    expect(good.statusCode).not.toBe(429);
+    expect(good.statusCode).not.toBe(401);
+  });
+
+  it('distinct bad keys past the limit still lock the IP for every key', async () => {
+    const get = (key: string) =>
+      ctx.app.inject({ method: 'GET', url: '/v1/secret/NONEXISTENT', headers: { authorization: `Bearer ${key}` } });
+
+    for (let i = 0; i < 6; i++) expect((await get(`guess-${i}`)).statusCode).toBe(401);
+    expect((await get(ctx.adminKey)).statusCode).toBe(429);
+  });
+
+  it('expired and revoked keys lock only themselves, never the IP', async () => {
+    const get = (key: string) =>
+      ctx.app.inject({ method: 'GET', url: '/v1/secret/NONEXISTENT', headers: { authorization: `Bearer ${key}` } });
+
+    const stale: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      stale.push(ctx.auth.createConsumer(`expired-${i}`, 'reader', undefined, '2020-01-01T00:00:00Z').apiKey);
+    }
+    for (let i = 0; i < 4; i++) {
+      stale.push(ctx.auth.createConsumer(`revoked-${i}`, 'reader').apiKey);
+      ctx.storage.revokeConsumer(`revoked-${i}`);
+    }
+    for (const key of stale) expect((await get(key)).statusCode).toBe(401);
+
+    const good = await get(ctx.adminKey);
+    expect(good.statusCode).not.toBe(429);
+    expect(good.statusCode).not.toBe(401);
+  });
+
+  it('a locked IP answers 429 even for a key that is not itself locked', async () => {
+    const get = (key: string) =>
+      ctx.app.inject({ method: 'GET', url: '/v1/secret/NONEXISTENT', headers: { authorization: `Bearer ${key}` } });
+
+    for (let i = 0; i < 6; i++) await get(`guess-${i}`);
+    const res = await get('never-seen-key');
+    expect(res.statusCode).toBe(429);
+    expect(res.json().message).not.toContain('with this API key');
+  });
+
+  it('records invalid, expired and revoked keys without storing the key', async () => {
+    const expired = ctx.auth.createConsumer('old-job', 'reader', undefined, '2020-01-01T00:00:00.000Z').apiKey;
+    const revoked = ctx.auth.createConsumer('gone-job', 'reader').apiKey;
+    ctx.storage.revokeConsumer('gone-job');
+    const keys = ['not-a-real-key', expired, revoked];
+    for (const key of keys) {
+      const res = await ctx.app.inject({ method: 'GET', url: '/v1/secrets', headers: { authorization: `Bearer ${key}` } });
+      expect(res.statusCode).toBe(401);
+    }
+    const rows = ctx.storage.getAuditLog({}).filter(e => e.action === 'auth_failure');
+    expect(rows.map(r => r.consumer).sort()).toEqual(['gone-job', 'old-job', 'unknown']);
+    expect(rows.find(r => r.consumer === 'unknown')!.details).toMatch(/^invalid key [0-9a-f]{8}$/);
+    expect(rows.find(r => r.consumer === 'old-job')!.details).toMatch(/^expired key /);
+    for (const key of keys) expect(JSON.stringify(rows)).not.toContain(key);
+  });
+
+  it('a missing Authorization header is not counted toward any lockout', async () => {
+    for (let i = 0; i < 10; i++) {
+      expect((await ctx.app.inject({ method: 'GET', url: '/v1/secret/NONEXISTENT' })).statusCode).toBe(401);
+    }
+    const good = await ctx.app.inject({
+      method: 'GET', url: '/v1/secret/NONEXISTENT', headers: { authorization: `Bearer ${ctx.adminKey}` },
+    });
+    expect(good.statusCode).not.toBe(429);
   });
 });

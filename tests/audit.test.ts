@@ -35,6 +35,12 @@ describe('AuditLogger', () => {
     expect(logs[0].details).not.toContain('abc123def456ghi789');
   });
 
+  it('keeps the access_denied code readable', () => {
+    const audit = new AuditLogger(storage, { enabled: false, appToken: '', userKey: '' });
+    audit.log({ consumer: 'n8n', action: 'read', secret_name: 'KEY', success: 0, ip_address: null, details: 'access_denied' });
+    expect(storage.getAuditLog({})[0].details).toBe('access_denied');
+  });
+
   it('still logs to storage even when push is enabled', () => {
     const mockFetch = vi.fn().mockResolvedValue({ ok: true });
     vi.stubGlobal('fetch', mockFetch);

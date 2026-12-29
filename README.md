@@ -92,7 +92,7 @@ The MCP and agent-policy rows are the ones without a real competitor today.
 ## Architecture
 
 - **REST API** — Fastify on `:8400`. Consumer-scoped bearer keys, per-endpoint
-  rate limits, per-IP lockout, in-process cache with TTL.
+  rate limits, lockout per failing key and per IP, in-process cache with TTL.
 - **CLI** — `gateway`, for init, consumers, secrets, env output, backup, restore
   and import. Works against a local database or a remote gateway.
 - **MCP server** — stdio *and* streamable-http, four tools: `get_secret`,

@@ -33,7 +33,7 @@ The push is fire-and-forget — a Pushover outage never blocks or crashes the ga
 
 | Event | Triggered by | Default alert? | Pushover priority | Why |
 |---|---|---|---|---|
-| `auth_failure` | Invalid/expired API key, rate-limit lockout | ✅ Yes | `1` (high) | Possible attack or expired consumer |
+| `auth_failure` | Invalid, expired or revoked API key, or a failed UI login | ✅ Yes | `1` (high) | Possible attack or expired consumer |
 | `delete` | Secret removed | ✅ Yes | `1` (high) | Destructive, irreversible |
 | `update` | Secret value rotated or metadata changed | ✅ Yes | `0` (normal) | Rotation events matter for compliance |
 | `rotation_warning` | Scheduled rotation overdue | ✅ Yes | `1` (high) | Security hygiene |
@@ -104,6 +104,12 @@ Prevent notification storms when something goes wrong in a loop:
 Translates to: "send at most 10 Pushover notifications per 60-second window." Events beyond that are dropped (still logged to the audit table, just not pushed).
 
 **Why this matters:** if a rogue service starts hammering the gateway with bad API keys, you'd get 1,000 auth-failure pushes in a minute without rate limiting. With the default config, you get at most 10 — enough to know something's wrong without destroying your phone's battery.
+
+Every rejected API key is recorded and can push, so a scheduled job retrying a stale
+key alerts on each run. The audit row names the owner of an expired or revoked key,
+and tags every key with a short hash so you can tell repeats apart. A key that fails
+more than 5 times in a minute is locked for 15 minutes, and attempts made while it is
+locked are neither recorded nor pushed.
 
 ## Recommended profiles
 
@@ -178,7 +184,7 @@ Trigger test events:
 
 ```bash
 # Should trigger an auth_failure alert
-curl -H "X-API-Key: bogus" http://localhost:8400/api/secrets/ANY
+curl -H "Authorization: Bearer bogus" http://localhost:8400/v1/secrets
 
 # Should trigger a create alert (if enabled)
 gateway secret set TEST_ALERT --value "hello"

@@ -47,6 +47,9 @@ export interface PushoverConfig {
   rateLimitWindowSec?: number;      // default: 60
 }
 
+/** Fixed codes this codebase writes. They match the secret-shaped pattern but are safe. */
+const SAFE_DETAILS = new Set(['access_denied']);
+
 interface Notification {
   title: string;
   message: string;
@@ -109,6 +112,7 @@ export class AuditLogger {
   }
 
   private sanitizeDetails(details: string): string {
+    if (SAFE_DETAILS.has(details)) return details;
     // Strip anything that looks like a secret value (long alphanumeric strings)
     return details.replace(/\b[A-Za-z0-9_-]{12,}\b/g, (match) => {
       // Preserve common identifiers/timestamps, mask everything else

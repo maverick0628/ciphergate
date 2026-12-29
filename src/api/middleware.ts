@@ -1,10 +1,19 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import type { AuthManager } from '../core/auth.js';
+import type { AuthManager, AuthResult } from '../core/auth.js';
+import type { AuditLogger } from '../core/audit.js';
 import type { Consumer } from '../types.js';
-import { isLockedOut, recordFailure, resetLockoutState } from '../core/lockout.js';
+import { createHash } from 'node:crypto';
+import { isLockedOut, recordFailure, recordDistinctFailure, resetLockoutState } from '../core/lockout.js';
 
-/** Lockout bucket for REST API bearer-token failures. */
+/** Lockout bucket for REST API bearer-token failures, keyed on IP; counts distinct failing keys. */
 const API_SCOPE = 'api';
+/** Lockout bucket keyed on IP plus key tag; locks one key that keeps failing. */
+const API_KEY_SCOPE = 'api-key';
+
+/** Short, non-reversible tag for a presented key, so lockout state never holds the key itself. */
+function keyTag(token: string): string {
+  return createHash('sha256').update(token).digest('hex').slice(0, 16);
+}
 
 // Extend Fastify request to carry the authenticated consumer
 declare module 'fastify' {
@@ -67,11 +76,31 @@ function checkAuthFailureLimit(ip: string): boolean {
   return isLockedOut(API_SCOPE, ip);
 }
 
-export function recordAuthFailure(ip: string): void {
-  recordFailure(API_SCOPE, ip);
+/**
+ * Record a failed bearer auth. Every failure counts against the key's own
+ * bucket. Only an `invalid` key counts toward the IP: an expired or revoked
+ * key matched a real stored hash, so it is a stale job, not a guess, and a
+ * batch of keys expiring together must not lock their host out.
+ */
+export function recordAuthFailure(ip: string, token: string, countTowardIp: boolean): void {
+  const tag = keyTag(token);
+  recordFailure(API_KEY_SCOPE, `${ip}|${tag}`);
+  if (countTowardIp) recordDistinctFailure(API_SCOPE, ip, tag);
 }
 
-export function registerAuth(app: FastifyInstance, auth: AuthManager): void {
+/** Put a failed key on the audit trail. The row carries a short hash tag, never the key. */
+function auditAuthFailure(audit: AuditLogger, ip: string, token: string, result: AuthResult): void {
+  audit.log({
+    consumer: result.matchedName ?? 'unknown',
+    action: 'auth_failure',
+    secret_name: null,
+    success: 0,
+    ip_address: ip,
+    details: `${result.reason} key ${keyTag(token).slice(0, 8)}`,
+  });
+}
+
+export function registerAuth(app: FastifyInstance, auth: AuthManager, audit: AuditLogger): void {
   // Decorate request with consumer property
   app.decorateRequest('consumer', undefined);
 
@@ -93,15 +122,22 @@ export function registerAuth(app: FastifyInstance, auth: AuthManager): void {
     }
 
     const token = authHeader.slice('Bearer '.length).trim();
+
+    if (isLockedOut(API_KEY_SCOPE, `${ip}|${keyTag(token)}`)) {
+      return reply.status(429).send({ error: 'too_many_requests', message: 'Too many failed authentication attempts with this API key. Try again later.' });
+    }
+
     const result = auth.authenticate(token);
 
     if (result.reason === 'expired') {
-      recordAuthFailure(ip);
+      recordAuthFailure(ip, token, false);
+      auditAuthFailure(audit, ip, token, result);
       return reply.status(401).send({ error: 'key_expired', message: `Consumer API key expired at ${result.expiresAt}` });
     }
 
     if (result.reason === 'revoked' || result.reason === 'invalid') {
-      recordAuthFailure(ip);
+      recordAuthFailure(ip, token, result.reason === 'invalid');
+      auditAuthFailure(audit, ip, token, result);
       return reply.status(401).send({ error: 'unauthorized', message: 'Invalid or missing API key' });
     }
 
