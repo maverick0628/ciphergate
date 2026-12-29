@@ -106,10 +106,14 @@ Translates to: "send at most 10 Pushover notifications per 60-second window." Ev
 **Why this matters:** if a rogue service starts hammering the gateway with bad API keys, you'd get 1,000 auth-failure pushes in a minute without rate limiting. With the default config, you get at most 10 — enough to know something's wrong without destroying your phone's battery.
 
 Every rejected API key is recorded and can push, so a scheduled job retrying a stale
-key alerts on each run. The audit row names the owner of an expired or revoked key,
-and tags every key with a short hash so you can tell repeats apart. A key that fails
-more than 5 times in a minute is locked for 15 minutes, and attempts made while it is
-locked are neither recorded nor pushed.
+key alerts on each run. The audit row names the owner of an expired or revoked key.
+Any other key is logged as `unknown`, and that includes the old key of a consumer
+whose key was rotated: rotation replaces the stored hash, so nothing links the old key
+to its owner any more. Every row carries a short hash of the key, so you can tell
+repeats apart, and the source address is usually the quickest way to find the job.
+
+A key that fails more than 5 times in a minute is locked for 15 minutes, and attempts
+made while it is locked are neither recorded nor pushed.
 
 ## Recommended profiles
 
