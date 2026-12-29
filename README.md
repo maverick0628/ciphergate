@@ -156,7 +156,8 @@ gateway audit --limit 50
 Secret names must match `/^[A-Z][A-Z0-9_]{0,127}$/`.
 
 A file or a pipe is stored in full, less one final line ending. A multi-line paste
-at the prompt is refused, and so is input that is not UTF-8 text.
+at the prompt is refused, and so is input that is not UTF-8 text. The prompt waits 100 ms for
+more lines, so over a slow connection use `--file` for a multi-line value.
 
 `gateway env` and `GET /v1/env` emit a single-line value exactly as stored, unquoted. A
 value containing a line break is quoted, because its later lines would otherwise read as
@@ -169,6 +170,7 @@ final backslash could confuse a parser.
 | npm `dotenv` 16 to 18 | Read as one value. The double-quoted form keeps its backslashes, and carriage returns become newlines |
 | `sh`, `bash`, `zsh` | Exact. Single-line values are not quoted for a shell, so do not `source` output holding one with spaces or shell characters |
 | Line-based readers such as `docker run --env-file` | **Not supported.** They take each line as its own entry, so leave multi-line secrets out with `--names` or `--tag` |
+| Any other parser, including `node --env-file` | **Not tested.** |
 
 For an exact value every time, use `GET /v1/secret/:name` or [`mcp-wrap`](docs/mcp-wrap.md).
 
