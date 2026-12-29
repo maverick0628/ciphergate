@@ -153,6 +153,10 @@ gateway audit --limit 50
 
 Secret names must match `/^[A-Z][A-Z0-9_]{0,127}$/`.
 
+`gateway env` and `GET /v1/env` emit values exactly as stored, except that a value
+containing a line break is single-quoted, with `'` written as `'\''`. Unquoted, its
+later lines would read as extra assignments.
+
 Wire it into an MCP client by pointing at `dist/mcp-server.js`, or run the HTTP
 transport with `MCP_TRANSPORT=http`. See [docs/mcp-http-transport.md](docs/mcp-http-transport.md).
 

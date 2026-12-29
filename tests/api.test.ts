@@ -441,6 +441,50 @@ describe('REST API', () => {
 
   // ── History ───────────────────────────────────────────────────────────────
 
+  it('GET /v1/secret/:name/history — refuses a consumer without a grant', async () => {
+    ctx.service.createSecret({ name: 'HIST_PRIVATE', value: 'v', consumers: [], tags: [] }, 'admin', 'test');
+    const url = '/v1/secret/HIST_PRIVATE/history';
+    const denied = await ctx.app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${ctx.readerKey}` } });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json().history).toBeUndefined();
+
+    ctx.service.updateSecret('HIST_PRIVATE', { consumers: ['reader'] }, 'admin', 'test');
+    const granted = await ctx.app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${ctx.readerKey}` } });
+    expect(granted.statusCode).toBe(200);
+  });
+
+  it('GET /v1/secret/:name/history — 404 for a missing secret', async () => {
+    const res = await ctx.app.inject({
+      method: 'GET', url: '/v1/secret/NO_SUCH/history', headers: { authorization: `Bearer ${ctx.adminKey}` },
+    });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it.each(['PUT', 'DELETE'] as const)('%s /v1/secret/:name — 404 for a missing secret', async (method) => {
+    const res = await ctx.app.inject({
+      method, url: '/v1/secret/NO_SUCH', headers: { authorization: `Bearer ${ctx.adminKey}` },
+      payload: method === 'PUT' ? { value: 'x' } : undefined,
+    });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it.each(['abc', '0', '-1', '1.5'])('GET /v1/audit?limit=%s — 400', async (limit) => {
+    const res = await ctx.app.inject({
+      method: 'GET', url: `/v1/audit?limit=${limit}`, headers: { authorization: `Bearer ${ctx.adminKey}` },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('GET /v1/env — quotes a multi-line value and leaves the others as stored', async () => {
+    ctx.service.createSecret({ name: 'ENV_A_PEM', value: "L1\nEVIL=1\nit's", consumers: ['reader'], tags: [] }, 'admin', 'test');
+    ctx.service.createSecret({ name: 'ENV_B_PLAIN', value: 'a b$c"d', consumers: ['reader'], tags: [] }, 'admin', 'test');
+    const res = await ctx.app.inject({
+      method: 'GET', url: '/v1/env', headers: { authorization: `Bearer ${ctx.readerKey}` },
+    });
+    expect(res.body).toBe(`ENV_A_PEM='L1\nEVIL=1\nit'\\''s'\nENV_B_PLAIN=a b$c"d\n`);
+    expect(ctx.storage.getAuditLog({}).some(e => e.ip_address === 'internal')).toBe(false);
+  });
+
   it('GET /v1/secret/:name/history — version history', async () => {
     await ctx.app.inject({
       method: 'POST',

@@ -11,7 +11,7 @@ import { deriveKey } from './storage/crypto.js';
 import { SecretCache } from './core/cache.js';
 import { AuthManager } from './core/auth.js';
 import { AuditLogger } from './core/audit.js';
-import { SecretsService } from './core/secrets-service.js';
+import { SecretsService, formatEnvEntry } from './core/secrets-service.js';
 import { getRemoteConfigFromEnv, RemoteClient } from './cli-remote.js';
 import { setUiPassword } from './ui/credentials.js';
 
@@ -627,8 +627,7 @@ program
       const client = new RemoteClient(remote);
       const names = opts.names ? opts.names.split(',').map(s => s.trim()) : undefined;
       const output = await client.getEnv({ tag: opts.tag, names });
-      const lines = output.split('\n').filter(l => l.length > 0);
-      for (const line of lines) console.log(line);
+      if (output) console.log(output.replace(/\n$/, ''));
       return;
     }
 
@@ -646,16 +645,12 @@ program
         for (const s of filtered) {
           const result = service.getSecret(s.name, 'cli', 'admin', 'local');
           if (!('error' in result)) {
-            console.log(`${s.name}=${result.value}`);
+            console.log(formatEnvEntry(s.name, result.value));
           }
         }
       } else {
         const output = service.getEnv(consumerName, consumerRole, { tag: opts.tag, names });
-        // Write each line via console.log (strips trailing newline from getEnv)
-        const lines = output.split('\n').filter(l => l.length > 0);
-        for (const line of lines) {
-          console.log(line);
-        }
+        if (output) console.log(output.replace(/\n$/, ''));
       }
     } finally {
       storage.close();

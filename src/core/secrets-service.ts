@@ -1,6 +1,6 @@
 import { encrypt, decrypt, maskValue } from '../storage/crypto.js';
 import type { StorageBackend } from '../storage/interface.js';
-import type { SecretResponse, SecretMetadata, BatchResponse, RotationReportEntry, GatewayStatus, UiSecretDetail, UiSecretSummary, RotationState } from '../types.js';
+import type { Secret, SecretResponse, SecretMetadata, BatchResponse, RotationReportEntry, GatewayStatus, UiSecretDetail, UiSecretSummary, RotationState } from '../types.js';
 import type { SecretCache } from './cache.js';
 import type { AuditLogger } from './audit.js';
 
@@ -24,6 +24,18 @@ function computeRotationStatus(updatedAt: string, rotationDays: number | null): 
   return 'ok';
 }
 
+type ServiceError = { error: string; status: number; message: string };
+
+/**
+ * One `NAME=value` entry. A value with a line break is single-quoted, because
+ * unquoted its later lines read as separate assignments. Every other value is
+ * emitted exactly as stored, since existing consumers parse that form.
+ */
+export function formatEnvEntry(name: string, value: string): string {
+  if (!/[\r\n]/.test(value)) return `${name}=${value}`;
+  return `${name}='${value.replace(/'/g, `'\\''`)}'`;
+}
+
 export class SecretsService {
   constructor(
     private storage: StorageBackend,
@@ -32,12 +44,22 @@ export class SecretsService {
     private audit: AuditLogger,
   ) {}
 
-  getSecret(
+  hasSecret(name: string): boolean {
+    return this.storage.getSecret(name) !== undefined;
+  }
+
+  /** Null when the consumer may see this secret, otherwise the audited refusal. */
+  checkAccess(name: string, consumerName: string, consumerRole: string, ip: string): ServiceError | null {
+    const found = this.findAuthorized(name, consumerName, consumerRole, ip);
+    return 'error' in found ? found : null;
+  }
+
+  private findAuthorized(
     name: string,
     consumerName: string,
     consumerRole: string,
     ip: string,
-  ): SecretResponse | { error: string; status: number; message: string } {
+  ): Secret | ServiceError {
     const secret = this.storage.getSecret(name);
 
     if (!secret) {
@@ -50,6 +72,18 @@ export class SecretsService {
       this.audit.log({ consumer: consumerName, action: 'read', secret_name: name, success: 0, ip_address: ip, details: 'access_denied' });
       return { error: 'access_denied', status: 403, message: `Consumer '${consumerName}' does not have access to '${name}'` };
     }
+
+    return secret;
+  }
+
+  getSecret(
+    name: string,
+    consumerName: string,
+    consumerRole: string,
+    ip: string,
+  ): SecretResponse | ServiceError {
+    const secret = this.findAuthorized(name, consumerName, consumerRole, ip);
+    if ('error' in secret) return secret;
 
     // Check cache: if hit and version matches, return cached value
     const cached = this.cache.get(name);
@@ -193,6 +227,7 @@ export class SecretsService {
     consumerName: string,
     consumerRole: string,
     opts: { tag?: string; names?: string[] },
+    ip = 'internal',
   ): string {
     // Admin gets all secrets; regular consumers only get their assigned secrets
     let secrets = consumerRole === 'admin'
@@ -209,9 +244,9 @@ export class SecretsService {
 
     const lines: string[] = [];
     for (const secret of filtered) {
-      const result = this.getSecret(secret.name, consumerName, consumerRole, 'internal');
+      const result = this.getSecret(secret.name, consumerName, consumerRole, ip);
       if (!('error' in result)) {
-        lines.push(`${secret.name}=${result.value}`);
+        lines.push(formatEnvEntry(secret.name, result.value));
       }
     }
 

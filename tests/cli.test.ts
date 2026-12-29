@@ -359,6 +359,13 @@ describe('CLI', () => {
       expect(exitCode).toBe(0);
       expect(stdout).toContain('DB_URL=postgres://localhost');
     });
+
+    it.each([[[]], [['--consumer', 'reader']]])('quotes a multi-line value and keeps its blank lines (%j)', async (scope: string[]) => {
+      await runCLI(['secret', 'set', 'PEM', '--value', 'L1\n\nEVIL=1', '--consumers', 'reader', '--tags', 'pem'], env);
+      vi.resetModules();
+      const { stdout } = await runCLI(['env', '--tag', 'pem', ...scope], env);
+      expect(stdout).toBe("PEM='L1\n\nEVIL=1'");
+    });
   });
 
   // ── Backup/Restore ──────────────────────────────────────────────────────────
