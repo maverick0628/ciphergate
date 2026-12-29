@@ -58,6 +58,11 @@ describe('formatEnv', () => {
     expect(dotenvParse(formatEnv(entries))).toEqual(Object.fromEntries(entries.map((e) => [e.name, e.value])));
   });
 
+  it('is not exact in dotenv for a double-quoted value with a backslash, as the README says', () => {
+    const value = "it's\nC:\\new";
+    expect(dotenvParse(formatEnv([{ name: 'A', value }]))).toEqual({ A: "it's\nC:\\\new" });
+  });
+
   it('never yields a name that was not stored, for any mix of values', () => {
     for (const entries of randomEntries(20_000, [''])) {
       const names = entries.map((e) => e.name);

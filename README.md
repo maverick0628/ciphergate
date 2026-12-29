@@ -160,14 +160,14 @@ at the prompt is refused, and so is input that is not UTF-8 text. The prompt wai
 more lines, so over a slow connection use `--file` for a multi-line value.
 
 `gateway env` and `GET /v1/env` emit a single-line value exactly as stored, unquoted. A
-value containing a line break is quoted, because its later lines would otherwise read as
+value containing a line break (U+2028 and U+2029 included) is quoted, because its later lines would otherwise read as
 extra assignments: in single quotes, or in double quotes with `\`, `"`, `$` and `` ` ``
 escaped if it contains a `'`. A comment line may be added next to a value whose quotes or
 final backslash could confuse a parser.
 
 | Reader | Multi-line values |
 |---|---|
-| npm `dotenv` 16 to 18 | Read as one value. The double-quoted form keeps its backslashes, and carriage returns become newlines |
+| npm `dotenv` 16 to 18 | Read as one value, with carriage returns turned into newlines. **Not exact** for a double-quoted value that also holds `\`, `"`, `$` or `` ` ``: the added backslashes stay in the value, and a literal `\n` or `\r` in it becomes a real line break |
 | `sh`, `bash`, `zsh` | Exact. Single-line values are not quoted for a shell, so do not `source` output holding one with spaces or shell characters |
 | Line-based readers such as `docker run --env-file` | **Not supported.** They take each line as its own entry, so leave multi-line secrets out with `--names` or `--tag` |
 | Any other parser, including `node --env-file` | **Not tested.** |
