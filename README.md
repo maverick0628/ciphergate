@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/maverick0628/ciphergate/actions/workflows/ci.yml/badge.svg)](https://github.com/maverick0628/ciphergate/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-22%2B-brightgreen)](package.json)
+[![Node](https://img.shields.io/badge/node-22.12%2B-brightgreen)](package.json)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20http-8A63D2)](docs/mcp-http-transport.md)
 [![Runtime dependencies](https://img.shields.io/badge/runtime%20deps-5-informational)](package.json)
 
